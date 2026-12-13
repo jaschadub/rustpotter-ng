@@ -50,6 +50,10 @@ pub struct Rustpotter {
     /// rustpotter-ng: while scoring (see `score_samples`), the best score
     /// seen so far.
     scoring: Option<f32>,
+    /// rustpotter-ng: features seen so far, and the count when the best
+    /// partial detection was scored.
+    mfcc_count: usize,
+    best_at: usize,
     // Utils
     /// Utility to encode or re-encode the input wav data.
     wav_encoder: AudioEncoder,
@@ -128,6 +132,8 @@ impl Rustpotter {
             vad_detector: config.detector.vad_mode.map(VadDetector::new),
             voice_gate: None,
             scoring: None,
+            mfcc_count: 0,
+            best_at: 0,
             mfcc_extractor,
             band_pass_filter,
             gain_normalizer_filter,
@@ -242,6 +248,11 @@ impl Rustpotter {
     /// goes back to the configured `vad_mode`, or to comparing always.
     pub fn set_voice_gate(&mut self, open: Option<bool>) {
         self.voice_gate = open;
+    }
+    /// rustpotter-ng: how long the longest loaded wake word recording is,
+    /// in samples at 16 kHz.
+    pub fn wakeword_samples(&self) -> usize {
+        self.max_mfcc_frames * DETECTOR_INTERNAL_SAMPLE_RATE * MFCCS_EXTRACTOR_FRAME_SHIFT_MS / 1000
     }
     /// rustpotter-ng: the best score the loaded wake words reach anywhere in
     /// `samples` (in the configured input format), ignoring thresholds and
@@ -395,6 +406,7 @@ impl Rustpotter {
     }
     fn process_new_mfccs(&mut self, mfcc_frame: Vec<f32>) -> Option<RustpotterDetection> {
         let mut result: Option<RustpotterDetection> = None;
+        self.mfcc_count += 1;
         let should_run = self.partial_detection.is_some()
             || match self.voice_gate {
                 Some(open) => open,
@@ -435,6 +447,11 @@ impl Rustpotter {
             let wakeword_detection = self.partial_detection.take().unwrap();
             if wakeword_detection.counter >= self.min_scores {
                 self.reset();
+                let mut wakeword_detection = wakeword_detection;
+                wakeword_detection.samples_after = (self.mfcc_count - self.best_at)
+                    * DETECTOR_INTERNAL_SAMPLE_RATE
+                    * MFCCS_EXTRACTOR_FRAME_SHIFT_MS
+                    / 1000;
                 return Some(wakeword_detection);
             }
         }
@@ -452,6 +469,7 @@ impl Rustpotter {
                     self.create_audio_record(record_path, &wakeword_detection);
                 }
                 self.partial_detection = Some(wakeword_detection);
+                self.best_at = self.mfcc_count;
             } else {
                 let partial_detection = self.partial_detection.as_mut().unwrap();
                 partial_detection.counter = wakeword_detection.counter;
@@ -522,6 +540,11 @@ pub struct RustpotterDetection {
     pub scores: HashMap<String, f32>,
     /// Partial detections counter.
     pub counter: usize,
+    /// rustpotter-ng: how much audio (in samples at 16 kHz) came after the
+    /// end of the wake word by the time the detection was reported. The
+    /// detector waits a moment to be sure, so the user may already be
+    /// saying the next words: keep this much audio for them.
+    pub samples_after: usize,
     /// Gain applied to the scored frame
     pub gain: f32,
 }

@@ -132,3 +132,29 @@ fn a_reference_built_from_buffers_matches_its_own_takes() {
     let theirs = best_score(&from_files, &takes[0]).unwrap();
     assert!(mine > 0.5 && theirs > 0.5, "{mine} {theirs}");
 }
+
+#[test]
+fn a_detection_says_how_much_audio_came_after_the_word() {
+    let mut detector = detector();
+    let word = load("oye_casa_g_1.wav");
+    let mut audio = vec![0.0f32; 32000];
+    audio.extend(&word);
+    let word_end = audio.len();
+    audio.extend(vec![0.0f32; 32000]);
+    let frame = detector.get_samples_per_frame();
+    assert!(detector.wakeword_samples() > 8000);
+    for (i, chunk) in audio.chunks_exact(frame).enumerate() {
+        if let Some(found) = detector.process_samples(chunk.to_vec()) {
+            let now = (i + 1) * frame;
+            let end = now - found.samples_after;
+            // The reported end of the word is within a quarter second of
+            // where the recording ends (it has a little quiet at its end).
+            assert!(
+                end + 4000 >= word_end && end <= word_end + 4000,
+                "{end} vs {word_end}"
+            );
+            return;
+        }
+    }
+    panic!("not detected");
+}

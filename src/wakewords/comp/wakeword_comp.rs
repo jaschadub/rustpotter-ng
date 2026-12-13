@@ -145,6 +145,7 @@ impl WakewordDetector for WakewordComparator {
                 score,
                 scores,
                 counter: usize::MIN, // added by the detector
+                samples_after: 0,    // added by the detector
                 gain: f32::NAN,      // added by the detector
             })
         } else {
