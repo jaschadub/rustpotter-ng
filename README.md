@@ -19,6 +19,30 @@ The crate is `rustpotter-ng` and the library is `rustpotter_ng`.
 - **Where the wake word ended.** Every detection carries `samples_after`: how much audio arrived after the end of the wake word before the detection was reported (the detector waits a moment to be sure). Keep that audio and the first words of the request are not lost. `Rustpotter::wakeword_samples()` gives the length of the longest recording, which is a good size for cutting the wake word out for a second check with speech recognition.
 - Rust edition 2024. Tests no longer write over their own fixtures.
 
+## Compared with rustpotter 3.0.2
+
+**The engine alone.** Same settings, same wake word, same 32.7 minutes of audio:
+
+| | rustpotter 3.0.2 | rustpotter-ng |
+|---|---|---|
+| Detections | 38 | 38 |
+| Time per second of audio | 13.63 ms | 8.50 ms |
+| Share of one CPU core | 1.36% | 0.85% |
+
+Same detections at the same frames, with identical scores.
+
+**In [AlwaysBot](https://github.com/jaschadub/AlwaysBot).** The wake word as AlwaysBot used rustpotter 3.0.2, against AlwaysBot with the voice gate, a calibrated threshold, a speech recognition check on each wake and the audio after the wake word kept (check with Whisper `small.en-q5_1`):
+
+| | rustpotter (as before) | rustpotter-ng |
+|---|---|---|
+| Woke when called | 34 of 42 (81%) | 40 of 42 (95%) |
+| False wakes per hour | 8.0 | 0.0 |
+| First word of the request kept | 0 of 21 | 17 of 21 |
+| Detector CPU, quiet room (% of one core) | 0.98 | 0.19 |
+| Detector CPU, people talking (% of one core) | 0.85 | 0.69 |
+
+All of this audio is synthetic (Piper voices with room and TV-style noise), measured on a 4 vCPU Linux machine, so it shows direction, not what you will get with your own voice and microphone. [COMPARISON.md](COMPARISON.md) has the method, the results with the smaller `base.en` model, the audio, and how to rerun both comparisons.
+
 ## Overview
 
 The aim of this project is to detect specific wake words in a live audio stream.
