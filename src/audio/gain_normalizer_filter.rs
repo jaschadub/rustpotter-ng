@@ -109,7 +109,7 @@ fn filter_audio() {
         channels: 1,
     };
     let mut writer = hound::WavWriter::create(
-        dir.to_owned() + "/tests/resources/gain-normalizer_example.wav",
+        std::env::temp_dir().join("rustpotter-ng-gain-normalizer_example.wav"),
         internal_spec,
     )
     .unwrap();

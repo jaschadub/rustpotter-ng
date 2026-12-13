@@ -1,4 +1,5 @@
 mod audio;
+mod calibrate;
 mod config;
 mod constants;
 mod detector;
@@ -7,6 +8,10 @@ mod wakewords;
 #[cfg(feature = "audio")]
 pub use audio::{AudioEncoder, BandPassFilter, GainNormalizerFilter};
 pub use audio::{Endianness, Sample, SampleFormat};
+pub use calibrate::{
+    Calibration, MAX_THRESHOLD, MIN_CALIBRATION_SAMPLES, MIN_THRESHOLD, best_score,
+    build_reference, calibrate,
+};
 pub use config::{
     AudioFmt, BandPassConfig, DetectorConfig, FiltersConfig, GainNormalizationConfig,
     RustpotterConfig, ScoreMode, VADMode,
@@ -15,7 +20,5 @@ pub use config::{
 pub use constants::{DETECTOR_INTERNAL_SAMPLE_RATE, MFCCS_EXTRACTOR_FRAME_LENGTH_MS};
 pub use detector::{Rustpotter, RustpotterDetection};
 pub use wakewords::{
-    ModelType, ModelWeights, TensorData, WakewordLoad, WakewordModel, WakewordModelTrain,
-    WakewordModelTrainOptions, WakewordRef, WakewordRefBuildFromBuffers, WakewordRefBuildFromFiles,
-    WakewordSave,
+    WakewordLoad, WakewordRef, WakewordRefBuildFromBuffers, WakewordRefBuildFromFiles, WakewordSave,
 };

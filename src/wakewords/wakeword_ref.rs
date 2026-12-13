@@ -1,14 +1,14 @@
-use super::{comp::WakewordComparator, WakewordDetector, WakewordFile};
+use super::{WakewordDetector, WakewordFile, comp::WakewordComparator};
 use crate::{
+    ScoreMode, WakewordRefBuildFromBuffers, WakewordRefBuildFromFiles,
     mfcc::MfccComparator,
     wakewords::{WakewordLoad, WakewordSave},
-    ScoreMode, WakewordRefBuildFromBuffers, WakewordRefBuildFromFiles,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Wakeword representation.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct WakewordRef {
     pub name: String,
     pub avg_features: Option<Vec<Vec<f32>>>,

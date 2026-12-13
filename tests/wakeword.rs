@@ -1,7 +1,4 @@
-use rustpotter::{
-    ModelType, WakewordLoad, WakewordModel, WakewordModelTrain, WakewordModelTrainOptions,
-    WakewordRef, WakewordRefBuildFromFiles, WakewordSave,
-};
+use rustpotter_ng::{WakewordLoad, WakewordRef, WakewordRefBuildFromFiles, WakewordSave};
 
 #[test]
 fn it_creates_a_new_wakeword_from_samples() {
@@ -35,7 +32,8 @@ fn it_creates_a_new_wakeword_from_int_samples_which_saves_to_file() {
     ];
     let wakeword =
         WakewordRef::new_from_sample_files("oye casa".to_string(), None, None, samples, 5).unwrap();
-    let model_path = dir.to_owned() + "/tests/resources/oye_casa_g.rpw";
+    // Written to a scratch folder, not over the fixture other tests read.
+    let model_path = scratch("oye_casa_g.rpw");
     wakeword.save_to_file(&model_path).unwrap();
 }
 
@@ -49,7 +47,8 @@ fn it_creates_another_wakeword_from_int_samples_which_saves_to_file() {
     ];
     let wakeword =
         WakewordRef::new_from_sample_files("alexa".to_string(), None, None, samples, 5).unwrap();
-    let model_path = dir.to_owned() + "/tests/resources/alexa.rpw";
+    // Written to a scratch folder, not over the fixture other tests read.
+    let model_path = scratch("alexa.rpw");
     wakeword.save_to_file(&model_path).unwrap();
 }
 
@@ -66,7 +65,8 @@ fn it_creates_wakeword_from_float_samples_which_saves_to_file() {
     ];
     let wakeword =
         WakewordRef::new_from_sample_files("oye casa".to_string(), None, None, samples, 5).unwrap();
-    let model_path = dir.to_owned() + "/tests/resources/oye_casa_real.rpw";
+    // Written to a scratch folder, not over the fixture other tests read.
+    let model_path = scratch("oye_casa_real.rpw");
     wakeword.save_to_file(&model_path).unwrap();
 }
 
@@ -83,16 +83,8 @@ fn it_loads_a_wakeword_from_file() {
     );
 }
 
-#[test]
-fn it_train_a_new_wakeword_from_samples() {
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let train_dir = dir.to_owned() + "/tests/resources/train";
-    let test_dir = dir.to_owned() + "/tests/resources/test";
-    let mfcc_size = 16;
-    let train_config = WakewordModelTrainOptions::new(ModelType::Medium, 0.027, 10, 10, mfcc_size);
-    let ww_model = WakewordModel::train_from_dirs(train_config, train_dir, test_dir, None).unwrap();
-    assert_eq!(ww_model.labels.len(), 2, "Sample features are extracted");
-    assert_eq!(ww_model.weights.len(), 6, "Model weights are created");
-    assert_eq!(ww_model.train_size, 168, "Correct number of mfcc vectors");
-    assert_eq!(ww_model.mfcc_size, mfcc_size, "Correct mfcc vector length");
+fn scratch(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("rustpotter-ng-tests-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name).to_str().unwrap().to_string()
 }
