@@ -7,6 +7,7 @@ license = "Apache-2.0"
 description = "AlwaysBot's wake word spotter: rustpotter 3.0.2 by Miguel Álvarez Díez, reworked."
 authors = ["Miguel Álvarez Díez <miguelwork92@gmail.com>", "Jascha Wanger"]
 repository = "https://github.com/jaschadub/rustpotter-ng"
+exclude = ["compare/", "tools/"]
 
 [lib]
 name = "rustpotter_ng"
