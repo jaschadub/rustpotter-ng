@@ -1,6 +1,6 @@
 use std::f32::consts::PI;
 
-use crate::{constants::DETECTOR_INTERNAL_SAMPLE_RATE, BandPassConfig};
+use crate::{BandPassConfig, constants::DETECTOR_INTERNAL_SAMPLE_RATE};
 
 pub struct BandPassFilter {
     // options
@@ -97,7 +97,7 @@ fn filter_audio() {
         channels: 1,
     };
     let mut writer = hound::WavWriter::create(
-        dir.to_owned() + "/tests/resources/band-pass_example.wav",
+        std::env::temp_dir().join("rustpotter-ng-band-pass_example.wav"),
         internal_spec,
     )
     .unwrap();
@@ -152,7 +152,7 @@ fn filter_gain_normalized_audio() {
         channels: 1,
     };
     let mut writer = hound::WavWriter::create(
-        dir.to_owned() + "/tests/resources/gain_normalized_band-pass_example.wav",
+        std::env::temp_dir().join("rustpotter-ng-gain_normalized_band-pass_example.wav"),
         internal_spec,
     )
     .unwrap();

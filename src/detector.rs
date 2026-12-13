@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use crate::{
+    DetectorConfig, FiltersConfig, RustpotterConfig, Sample, ScoreMode, WakewordLoad, WakewordRef,
     audio::{AudioEncoder, BandPassFilter, GainNormalizerFilter},
     constants::{
         DETECTOR_INTERNAL_SAMPLE_RATE, MFCCS_EXTRACTOR_FRAME_LENGTH_MS,
@@ -8,12 +9,10 @@ use crate::{
     },
     mfcc::{MfccExtractor, VadDetector},
     wakewords::{WakewordDetector, WakewordFile, WakewordV2},
-    DetectorConfig, FiltersConfig, RustpotterConfig, Sample, ScoreMode, WakewordLoad,
-    WakewordModel, WakewordRef,
 };
 /// Rustpotter is an open source wakeword spotter forged in rust
 /// ```
-/// use rustpotter::{Rustpotter, RustpotterConfig};
+/// use rustpotter_ng::{Rustpotter, RustpotterConfig};
 /// // assuming the audio input format match the rustpotter defaults
 /// let mut rustpotter_config = RustpotterConfig::default();
 /// // Configure the rustpotter
@@ -45,6 +44,12 @@ pub struct Rustpotter {
     score_mode: ScoreMode,
     ///
     vad_detector: Option<VadDetector>,
+    /// rustpotter-ng: whether the caller hears speech now; `None` leaves it
+    /// to `vad_detector`.
+    voice_gate: Option<bool>,
+    /// rustpotter-ng: while scoring (see `score_samples`), the best score
+    /// seen so far.
+    scoring: Option<f32>,
     // Utils
     /// Utility to encode or re-encode the input wav data.
     wav_encoder: AudioEncoder,
@@ -121,6 +126,8 @@ impl Rustpotter {
             band_size: config.detector.band_size,
             wav_encoder: reencoder,
             vad_detector: config.detector.vad_mode.map(VadDetector::new),
+            voice_gate: None,
+            scoring: None,
             mfcc_extractor,
             band_pass_filter,
             gain_normalizer_filter,
@@ -144,10 +151,6 @@ impl Rustpotter {
     pub fn add_wakeword_ref(&mut self, key: &str, wakeword: WakewordRef) -> Result<(), String> {
         self.add_wakeword(key, wakeword)
     }
-    /// Add wakeword model to the detector.
-    pub fn add_wakeword_model(&mut self, key: &str, wakeword: WakewordModel) -> Result<(), String> {
-        self.add_wakeword(key, wakeword)
-    }
     /// Add wakeword from file bytes.
     pub fn add_wakeword_from_buffer(&mut self, key: &str, buffer: &[u8]) -> Result<(), String> {
         WakewordV2::load_from_buffer(buffer)
@@ -155,10 +158,6 @@ impl Rustpotter {
             .or_else(|_| {
                 WakewordRef::load_from_buffer(buffer)
                     .and_then(|wakeword| self.add_wakeword_ref(key, wakeword))
-                    .or_else(|_| {
-                        WakewordModel::load_from_buffer(buffer)
-                            .and_then(|wakeword| self.add_wakeword_model(key, wakeword))
-                    })
             })
     }
     /// Add wakeword from file path.
@@ -168,10 +167,6 @@ impl Rustpotter {
             .or_else(|_| {
                 WakewordRef::load_from_file(path)
                     .and_then(|wakeword| self.add_wakeword_ref(key, wakeword))
-                    .or_else(|_| {
-                        WakewordModel::load_from_file(path)
-                            .and_then(|wakeword| self.add_wakeword_model(key, wakeword))
-                    })
             })
     }
     /// Remove wakeword by key.
@@ -237,6 +232,30 @@ impl Rustpotter {
         }
         let encoded_samples = self.wav_encoder.encode_and_resample(audio_bytes);
         self.process_audio(encoded_samples)
+    }
+    /// rustpotter-ng: tells the detector whether the caller hears speech,
+    /// from its own voice detector. While closed (`Some(false)`), new audio
+    /// still updates the features but is not compared with the wake word,
+    /// unless a detection is under way, which saves nearly all the work in
+    /// a quiet room. The caller should keep it open for a moment after the
+    /// speech ends, so the end of the wake word is still compared. `None`
+    /// goes back to the configured `vad_mode`, or to comparing always.
+    pub fn set_voice_gate(&mut self, open: Option<bool>) {
+        self.voice_gate = open;
+    }
+    /// rustpotter-ng: the best score the loaded wake words reach anywhere in
+    /// `samples` (in the configured input format), ignoring thresholds and
+    /// partial-detection timing. For judging recordings, not live audio.
+    pub fn score_samples<T: Sample>(&mut self, samples: &[T]) -> f32 {
+        self.reset();
+        self.scoring = Some(0.0);
+        let frame = self.get_samples_per_frame();
+        for chunk in samples.chunks_exact(frame) {
+            self.process_samples(chunk.to_vec());
+        }
+        let best = self.scoring.take().unwrap_or(0.0);
+        self.reset();
+        best
     }
     /// Process encoded audio samples.
     ///
@@ -377,16 +396,27 @@ impl Rustpotter {
     fn process_new_mfccs(&mut self, mfcc_frame: Vec<f32>) -> Option<RustpotterDetection> {
         let mut result: Option<RustpotterDetection> = None;
         let should_run = self.partial_detection.is_some()
-            || self
-                .vad_detector
-                .as_mut()
-                .map_or(true, |v| v.is_voice(&mfcc_frame));
+            || match self.voice_gate {
+                Some(open) => open,
+                None => self
+                    .vad_detector
+                    .as_mut()
+                    .is_none_or(|v| v.is_voice(&mfcc_frame)),
+            };
         self.audio_mfcc_window.push(mfcc_frame);
         if self.audio_mfcc_window.len() >= self.max_mfcc_frames {
             if self.buffering {
                 self.buffering = false;
             }
-            if should_run {
+            if let Some(best) = self.scoring {
+                let score = self
+                    .wakewords
+                    .values()
+                    .filter_map(|w| w.run_detection(&self.audio_mfcc_window, 0., -1.))
+                    .map(|d| d.score)
+                    .fold(best, f32::max);
+                self.scoring = Some(score);
+            } else if should_run {
                 result = self.run_detection();
             }
         }
@@ -435,11 +465,7 @@ impl Rustpotter {
             .wakewords
             .values()
             .filter_map(|wakeword| {
-                wakeword.run_detection(
-                    self.audio_mfcc_window.clone(),
-                    self.avg_threshold,
-                    self.threshold,
-                )
+                wakeword.run_detection(&self.audio_mfcc_window, self.avg_threshold, self.threshold)
             })
             .collect::<Vec<RustpotterDetection>>();
         wakeword_detections.sort_by(|a, b| b.score.total_cmp(&a.score));

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
 use crate::{
+    RustpotterDetection, ScoreMode, WakewordRef,
     mfcc::{MfccComparator, MfccNormalizer},
     wakewords::WakewordDetector,
-    RustpotterDetection, ScoreMode, WakewordRef,
 };
 
 pub(crate) struct WakewordComparator {
@@ -19,11 +19,8 @@ pub(crate) struct WakewordComparator {
 }
 
 impl WakewordComparator {
-    fn cut_and_normalize_frame(&self, mut mfccs: Vec<Vec<f32>>, max_len: usize) -> Vec<Vec<f32>> {
-        if mfccs.len() > max_len {
-            mfccs.drain(max_len..mfccs.len());
-        }
-        MfccNormalizer::normalize(mfccs)
+    fn cut_and_normalize_frame(&self, mfccs: &[Vec<f32>], max_len: usize) -> Vec<Vec<f32>> {
+        MfccNormalizer::normalize(mfccs[..mfccs.len().min(max_len)].to_vec())
     }
     fn score_frame(&self, frame_features: &[Vec<f32>], template: &[Vec<f32>]) -> f32 {
         let score = self.mfcc_comparator.compare(
@@ -76,7 +73,7 @@ impl WakewordDetector for WakewordComparator {
 
     fn run_detection(
         &self,
-        mfcc_frame: Vec<Vec<f32>>,
+        mfcc_frame: &[Vec<f32>],
         avg_threshold: f32,
         threshold: f32,
     ) -> Option<RustpotterDetection> {
@@ -85,22 +82,26 @@ impl WakewordDetector for WakewordComparator {
         if self.avg_features.is_some() && avg_threshold != 0. {
             // discard detections against the wakeword averaged features
             let wakeword_samples_avg_features = self.avg_features.as_ref().unwrap();
-            let mfcc_window_normalized = self
-                .cut_and_normalize_frame(mfcc_frame.to_vec(), wakeword_samples_avg_features.len());
+            let mfcc_window_normalized =
+                self.cut_and_normalize_frame(mfcc_frame, wakeword_samples_avg_features.len());
             avg_score = self.score_frame(&mfcc_window_normalized, wakeword_samples_avg_features);
             if avg_score < avg_threshold {
                 return None;
             }
         }
         let threshold = self.threshold.unwrap_or(threshold);
+        // Recordings of the same length share one normalized window.
+        let mut windows: HashMap<usize, Vec<Vec<f32>>> = HashMap::new();
         let scores = self.samples_features.iter().fold(
             HashMap::new(),
             |mut acc: HashMap<String, f32>, (name, wakeword_sample_features)| {
-                let frame_features_normalized = self
-                    .cut_and_normalize_frame(mfcc_frame.to_vec(), wakeword_sample_features.len());
+                let len = wakeword_sample_features.len();
+                let frame_features_normalized = windows
+                    .entry(len)
+                    .or_insert_with(|| self.cut_and_normalize_frame(mfcc_frame, len));
                 acc.insert(
                     name.to_string(),
-                    self.score_frame(&frame_features_normalized, wakeword_sample_features),
+                    self.score_frame(frame_features_normalized, wakeword_sample_features),
                 );
                 acc
             },

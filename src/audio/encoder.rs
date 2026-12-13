@@ -1,6 +1,6 @@
 use rubato::{FftFixedInOut, Resampler};
 
-use crate::{config::AudioFmt, Endianness, Sample, SampleFormat};
+use crate::{Endianness, Sample, SampleFormat, config::AudioFmt};
 
 /// Encode and convert audio to the supported format.
 pub struct AudioEncoder {
