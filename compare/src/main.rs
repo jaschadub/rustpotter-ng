@@ -157,7 +157,7 @@ fn read(path: &Path) -> Vec<f32> {
 
 /// The same settings AlwaysBot used with rustpotter 3.0.2.
 macro_rules! detector {
-    ($name:ident, $krate:ident) => {
+    ($name:ident, $krate:ident, $build:ident $(, $features:expr)?) => {
         struct $name(::$krate::Rustpotter);
         impl $name {
             fn new(buffers: &HashMap<String, Vec<u8>>, threshold: f32) -> Self {
@@ -169,12 +169,13 @@ macro_rules! detector {
                 config.detector.threshold = threshold;
                 config.detector.avg_threshold = threshold / 2.0;
                 let mut detector = ::$krate::Rustpotter::new(&config).unwrap();
-                let word = ::$krate::WakewordRef::new_from_sample_buffers(
+                let word = ::$krate::WakewordRef::$build(
                     "word".into(),
                     None,
                     None,
                     buffers.clone(),
                     16,
+                    $($features)?
                 )
                 .unwrap();
                 detector.add_wakeword_ref("word", word).unwrap();
@@ -195,5 +196,11 @@ macro_rules! detector {
         }
     };
 }
-detector!(Upstream, upstream);
-detector!(Ng, ng);
+detector!(Upstream, upstream, new_from_sample_buffers);
+// The classic feature set, which is what rustpotter 3.0.2 computes.
+detector!(
+    Ng,
+    ng,
+    new_from_sample_buffers_with_features,
+    ::ng::FEATURES_CLASSIC
+);

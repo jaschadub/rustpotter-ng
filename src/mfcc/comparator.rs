@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::Dtw;
 use std::cmp;
 
 pub struct MfccComparator {
@@ -15,13 +13,6 @@ impl MfccComparator {
     }
     pub fn calculate_distance(ax: &[f32], bx: &[f32]) -> f32 {
         1. - cosine_similarity(ax, bx)
-    }
-    #[cfg(test)]
-    pub fn compare(&self, a: &[&[f32]], b: &[&[f32]]) -> f32 {
-        let mut dtw = Dtw::new(MfccComparator::calculate_distance);
-        let cost = dtw.compute_optimal_path_with_window(a, b, self.band_size);
-        let normalized_cost = cost / (a.len() + b.len()) as f32;
-        self.compute_probability(normalized_cost)
     }
     pub fn band_size(&self) -> u16 {
         self.band_size

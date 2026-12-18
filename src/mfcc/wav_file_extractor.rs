@@ -19,6 +19,7 @@ impl MfccWavFileExtractor {
         buffer_reader: BufReader<R>,
         out_rms_level: &mut f32,
         mfcc_size: u16,
+        features: u8,
     ) -> Result<Vec<Vec<f32>>, String> {
         let wav_reader = WavReader::new(buffer_reader).map_err(|err| err.to_string())?;
         let fmt = wav_reader.spec().try_into()?;
@@ -38,6 +39,7 @@ impl MfccWavFileExtractor {
             mfcc_size + 1, // first coefficient is dropped
             MFCCS_EXTRACTOR_PRE_EMPHASIS,
         );
+        mfcc_extractor.set_features(features);
         let mut rms_levels: Vec<f32> = Vec::new();
         let encoded_samples = match fmt.sample_format {
             SampleFormat::I8 => encode_samples::<R, i8>(wav_reader, &mut encoder, &mut rms_levels),

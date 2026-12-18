@@ -10,6 +10,7 @@ pub(crate) struct WakewordComparator {
     threshold: Option<f32>,
     avg_threshold: Option<f32>,
     rms_level: f32,
+    features: u8,
     // state
     score_mode: ScoreMode,
     mfcc_comparator: MfccComparator,
@@ -129,6 +130,7 @@ impl WakewordComparator {
             threshold: wakeword.threshold,
             avg_threshold: wakeword.avg_threshold,
             rms_level: wakeword.rms_level,
+            features: wakeword.features,
             score_mode,
             mfcc_comparator,
             dim: wakeword
@@ -270,6 +272,10 @@ impl WakewordDetector for WakewordComparator {
 
     fn get_mfcc_size(&self) -> u16 {
         self.samples_features.values().next().unwrap()[0].len() as u16
+    }
+
+    fn get_features(&self) -> u8 {
+        self.features
     }
 
     fn update_config(&mut self, score_ref: f32, band_size: u16, score_mode: ScoreMode) {

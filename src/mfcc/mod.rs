@@ -7,8 +7,6 @@ mod vad;
 mod wav_file_extractor;
 pub(crate) use averager::MfccAverager;
 pub(crate) use comparator::MfccComparator;
-#[cfg(test)]
-use dtw::Dtw;
 pub(crate) use dtw::banded_cosine_cost;
 pub(crate) use extractor::MfccExtractor;
 pub(crate) use normalizer::MfccNormalizer;

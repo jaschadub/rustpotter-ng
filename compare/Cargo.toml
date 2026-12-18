@@ -3,6 +3,7 @@ name = "rustpotter-compare"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "rustpotter-compare"
 description = "Runs rustpotter 3.0.2 and rustpotter-ng side by side on the same audio"
 
 # Kept out of the main crate's workspace so its dependencies (the old

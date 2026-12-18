@@ -1,3 +1,9 @@
+/// rustpotter-ng: the feature set of rustpotter 3.x, and of every
+/// reference file made before rustpotter-ng 3.2.
+pub const FEATURES_CLASSIC: u8 = 0;
+/// rustpotter-ng: the feature set new references are built with: 40 mel
+/// filters, a cepstral lifter and continuous pre-emphasis.
+pub const FEATURES_CURRENT: u8 = 1;
 pub const DETECTOR_INTERNAL_SAMPLE_RATE: usize = 16000;
 pub const MFCCS_EXTRACTOR_FRAME_LENGTH_MS: usize = 30;
 pub(crate) const COMPARATOR_DEFAULT_BAND_SIZE: u16 = 5;
