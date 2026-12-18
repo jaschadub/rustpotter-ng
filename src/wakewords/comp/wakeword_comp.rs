@@ -1,14 +1,11 @@
 use std::collections::HashMap;
 
 use crate::{
-    RustpotterDetection, ScoreMode, WakewordRef,
-    mfcc::{MfccComparator, MfccNormalizer},
-    wakewords::WakewordDetector,
+    RustpotterDetection, ScoreMode, WakewordRef, mfcc::MfccComparator, wakewords::WakewordDetector,
 };
 
 pub(crate) struct WakewordComparator {
     name: String,
-    avg_features: Option<Vec<Vec<f32>>>,
     samples_features: HashMap<String, Vec<Vec<f32>>>,
     threshold: Option<f32>,
     avg_threshold: Option<f32>,
@@ -16,22 +13,99 @@ pub(crate) struct WakewordComparator {
     // state
     score_mode: ScoreMode,
     mfcc_comparator: MfccComparator,
+    // rustpotter-ng: flat copies for the matcher
+    dim: usize,
+    flat_avg: Option<Flat>,
+    flat_samples: Vec<(String, Flat)>,
+}
+
+/// rustpotter-ng: features stored as one flat row-major buffer with each
+/// row's squared length, ready for the matcher.
+pub(crate) struct Flat {
+    values: Vec<f32>,
+    squares: Vec<f32>,
+}
+impl Flat {
+    fn new() -> Self {
+        Flat {
+            values: Vec::new(),
+            squares: Vec::new(),
+        }
+    }
+    fn from_rows(rows: &[Vec<f32>]) -> Self {
+        let mut flat = Flat::new();
+        for row in rows {
+            flat.values.extend_from_slice(row);
+        }
+        flat.squares = rows.iter().map(|r| squared(r)).collect();
+        flat
+    }
+    fn len(&self) -> usize {
+        self.squares.len()
+    }
+    /// The first `len` rows of `window`, mean-subtracted as
+    /// `MfccNormalizer::normalize` does (same order of operations).
+    fn normalized(window: &[Vec<f32>], len: usize, dim: usize) -> Self {
+        let rows = &window[..window.len().min(len)];
+        let count = rows.len();
+        let mut sum = vec![0f32; dim];
+        let mut values = Vec::with_capacity(count * dim);
+        for row in rows {
+            for (j, s) in sum.iter_mut().enumerate() {
+                *s += row[j];
+            }
+            values.extend_from_slice(&row[..dim]);
+        }
+        for chunk in values.chunks_exact_mut(dim) {
+            for (j, s) in sum.iter().enumerate() {
+                chunk[j] -= s / count as f32;
+            }
+        }
+        let squares = values.chunks_exact(dim).map(squared).collect();
+        Flat { values, squares }
+    }
+}
+fn squared(row: &[f32]) -> f32 {
+    let mut total = 0.;
+    for v in row {
+        total += v * v;
+    }
+    total
 }
 
 impl WakewordComparator {
-    fn cut_and_normalize_frame(&self, mfccs: &[Vec<f32>], max_len: usize) -> Vec<Vec<f32>> {
-        MfccNormalizer::normalize(mfccs[..mfccs.len().min(max_len)].to_vec())
-    }
-    fn score_frame(&self, frame_features: &[Vec<f32>], template: &[Vec<f32>]) -> f32 {
-        let score = self.mfcc_comparator.compare(
-            &template.iter().map(|item| &item[..]).collect::<Vec<_>>(),
-            &frame_features
-                .iter()
-                .map(|item| &item[..])
-                .collect::<Vec<_>>(),
+    /// Score of `window` against `template`, or `None` when it is sure to
+    /// be at or under `floor` (the work stops early then).
+    fn score_flat(
+        &self,
+        window: &Flat,
+        template: &Flat,
+        floor: f32,
+        rows: &mut [Vec<f32>; 2],
+    ) -> Option<f32> {
+        let give_up = self
+            .mfcc_comparator
+            .give_up_cost(floor, template.len() + window.len());
+        let cost = crate::mfcc::banded_cosine_cost(
+            &template.values,
+            &template.squares,
+            &window.values,
+            &window.squares,
+            self.dim,
+            self.mfcc_comparator.band_size(),
+            give_up,
+            rows,
         );
-        score
+        if cost.is_infinite() && give_up.is_finite() {
+            None
+        } else {
+            Some(
+                self.mfcc_comparator
+                    .score_cost(cost, template.len() + window.len()),
+            )
+        }
     }
+
     fn get_percentile(&self, sorted_values: &[f32], percentile: f32) -> f32 {
         let n = sorted_values.len();
         let index = percentile / 100.0 * (n - 1) as f32;
@@ -51,13 +125,27 @@ impl WakewordComparator {
     ) -> Self {
         WakewordComparator {
             name: wakeword.name.clone(),
-            avg_features: wakeword.avg_features.clone(),
             samples_features: wakeword.samples_features.clone(),
             threshold: wakeword.threshold,
             avg_threshold: wakeword.avg_threshold,
             rms_level: wakeword.rms_level,
             score_mode,
             mfcc_comparator,
+            dim: wakeword
+                .samples_features
+                .values()
+                .next()
+                .map_or(0, |s| s.first().map_or(0, Vec::len)),
+            flat_avg: wakeword.avg_features.as_deref().map(Flat::from_rows),
+            flat_samples: {
+                let mut v: Vec<(String, Flat)> = wakeword
+                    .samples_features
+                    .iter()
+                    .map(|(k, f)| (k.clone(), Flat::from_rows(f)))
+                    .collect();
+                v.sort_by(|a, b| a.0.cmp(&b.0));
+                v
+            },
         }
     }
 }
@@ -78,34 +166,57 @@ impl WakewordDetector for WakewordComparator {
         threshold: f32,
     ) -> Option<RustpotterDetection> {
         let avg_threshold = self.avg_threshold.unwrap_or(avg_threshold);
+        let mut rows = [Vec::new(), Vec::new()];
+        let mut windows: Vec<(usize, Flat)> = Vec::new();
+        let dim = self.dim;
+        let window_for = |len: usize, windows: &mut Vec<(usize, Flat)>| -> usize {
+            if let Some(i) = windows.iter().position(|(l, _)| *l == len) {
+                i
+            } else {
+                windows.push((len, Flat::normalized(mfcc_frame, len, dim)));
+                windows.len() - 1
+            }
+        };
         let mut avg_score = 0.;
-        if self.avg_features.is_some() && avg_threshold != 0. {
+        if let Some(avg) = self.flat_avg.as_ref().filter(|_| avg_threshold != 0.) {
             // discard detections against the wakeword averaged features
-            let wakeword_samples_avg_features = self.avg_features.as_ref().unwrap();
-            let mfcc_window_normalized =
-                self.cut_and_normalize_frame(mfcc_frame, wakeword_samples_avg_features.len());
-            avg_score = self.score_frame(&mfcc_window_normalized, wakeword_samples_avg_features);
-            if avg_score < avg_threshold {
-                return None;
+            let i = window_for(avg.len(), &mut windows);
+            match self.score_flat(&windows[i].1, avg, avg_threshold, &mut rows) {
+                Some(score) if score >= avg_threshold => avg_score = score,
+                _ => return None,
             }
         }
         let threshold = self.threshold.unwrap_or(threshold);
-        // Recordings of the same length share one normalized window.
-        let mut windows: HashMap<usize, Vec<Vec<f32>>> = HashMap::new();
-        let scores = self.samples_features.iter().fold(
-            HashMap::new(),
-            |mut acc: HashMap<String, f32>, (name, wakeword_sample_features)| {
-                let len = wakeword_sample_features.len();
-                let frame_features_normalized = windows
-                    .entry(len)
-                    .or_insert_with(|| self.cut_and_normalize_frame(mfcc_frame, len));
-                acc.insert(
-                    name.to_string(),
-                    self.score_frame(frame_features_normalized, wakeword_sample_features),
-                );
-                acc
-            },
-        );
+        // With ScoreMode::Max only a recording that beats the threshold
+        // matters, so the others may stop early; their exact scores are
+        // worked out again below if one of them does beat it.
+        let floor = match self.score_mode {
+            ScoreMode::Max => threshold,
+            _ => f32::NAN,
+        };
+        let mut scores: HashMap<String, f32> = HashMap::new();
+        let mut gave_up = Vec::new();
+        for (name, template) in &self.flat_samples {
+            let i = window_for(template.len(), &mut windows);
+            match self.score_flat(&windows[i].1, template, floor, &mut rows) {
+                Some(score) => {
+                    scores.insert(name.clone(), score);
+                }
+                None => gave_up.push((name, template)),
+            }
+        }
+        if !gave_up.is_empty() {
+            if !scores.values().any(|s| *s > threshold) {
+                return None;
+            }
+            for (name, template) in gave_up {
+                let i = window_for(template.len(), &mut windows);
+                let score = self
+                    .score_flat(&windows[i].1, template, f32::NAN, &mut rows)
+                    .unwrap_or(0.);
+                scores.insert(name.clone(), score);
+            }
+        }
         let mut sorted_scores = scores.values().copied().collect::<Vec<f32>>();
         let score = match self.score_mode {
             ScoreMode::Average => sorted_scores.iter().sum::<f32>() / sorted_scores.len() as f32,
