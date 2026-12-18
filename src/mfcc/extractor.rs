@@ -1,6 +1,8 @@
 use std::f32::consts::PI;
 
-use rustfft::{FftPlanner, num_complex::Complex32};
+use std::sync::Arc;
+
+use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 
 pub struct MfccExtractor {
     num_coefficients: usize,
@@ -11,8 +13,17 @@ pub struct MfccExtractor {
     sample_rate: usize,
     // state
     filter_bank: Vec<Vec<f32>>,
+    /// rustpotter-ng: where each mel filter is non-zero, so the filter bank
+    /// only multiplies those bins (same sums, the skipped terms are zero).
+    filter_spans: Vec<(usize, usize)>,
+    /// rustpotter-ng: cosine table for the DCT, built once.
+    dct_table: Vec<f32>,
     hamming_window: Vec<f32>,
     samples: Vec<f32>,
+    /// rustpotter-ng: the FFT is planned once instead of on every frame.
+    fft: Arc<dyn Fft<f32>>,
+    fft_buffer: Vec<Complex32>,
+    fft_scratch: Vec<Complex32>,
 }
 
 impl MfccExtractor {
@@ -26,7 +37,9 @@ impl MfccExtractor {
         let min_frequency = 0;
         let max_frequency = sample_rate / 2;
         let magnitude_spectrum_size = samples_per_frame / 2;
-        MfccExtractor {
+        let fft = FftPlanner::new().plan_fft_forward(samples_per_frame);
+        let fft_scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
+        let mut extractor = MfccExtractor {
             samples: vec![],
             samples_per_shift,
             samples_per_frame,
@@ -40,9 +53,32 @@ impl MfccExtractor {
                 min_frequency,
                 max_frequency,
             ),
+            filter_spans: Vec::new(),
+            dct_table: Vec::new(),
             hamming_window: Self::new_hamming_window(samples_per_frame),
             sample_rate,
-        }
+            fft,
+            fft_buffer: vec![Complex32::default(); samples_per_frame],
+            fft_scratch,
+        };
+        extractor.update_tables();
+        extractor
+    }
+    fn update_tables(&mut self) {
+        self.filter_spans = self
+            .filter_bank
+            .iter()
+            .map(|f| {
+                let start = f.iter().position(|w| *w != 0.).unwrap_or(0);
+                let end = f.iter().rposition(|w| *w != 0.).map_or(start, |e| e + 1);
+                (start, end)
+            })
+            .collect();
+        let n = self.num_coefficients;
+        let pi_over_n = PI / n as f32;
+        self.dct_table = (0..n)
+            .flat_map(|k| (0..n).map(move |i| (pi_over_n * (i as f32 + 0.5) * k as f32).cos()))
+            .collect();
     }
     pub fn set_out_size(&mut self, out_size: u16) {
         self.num_coefficients = (out_size + 1) as usize; // first coefficient is dropped
@@ -55,6 +91,7 @@ impl MfccExtractor {
             min_frequency,
             max_frequency,
         );
+        self.update_tables();
         self.reset();
     }
     pub fn compute(&mut self, audio_samples: &[f32]) -> Vec<Vec<f32>> {
@@ -71,14 +108,14 @@ impl MfccExtractor {
         if self.samples.len() >= self.samples_per_frame {
             self.samples.drain(0..new_samples.len());
             self.samples.append(&mut new_samples);
-            Some(self.extract_mfccs(&self.samples[0..self.samples_per_frame]))
+            Some(self.extract_mfccs())
         } else {
             self.samples.append(&mut new_samples);
             None
         }
     }
-    fn extract_mfccs(&self, samples: &[f32]) -> Vec<f32> {
-        let magnitude_spectrum = self.calculate_magnitude_spectrum(samples);
+    fn extract_mfccs(&mut self) -> Vec<f32> {
+        let magnitude_spectrum = self.calculate_magnitude_spectrum();
         let mut mfcc_frame =
             self.calculate_mel_frequency_cepstral_coefficients(&magnitude_spectrum);
         mfcc_frame.drain(0..1);
@@ -98,16 +135,17 @@ impl MfccExtractor {
 
     //==================================================================
     // Feature extraction utils
-    fn calculate_magnitude_spectrum(&self, audio_frame: &[f32]) -> Vec<f32> {
-        let mut planner = FftPlanner::new();
-        let fft = planner.plan_fft_forward(self.samples_per_frame);
-        let mut buffer = (0..self.samples_per_frame)
-            .map(|i| Complex32 {
+    fn calculate_magnitude_spectrum(&mut self) -> Vec<f32> {
+        let audio_frame = &self.samples[0..self.samples_per_frame];
+        for (i, slot) in self.fft_buffer.iter_mut().enumerate() {
+            *slot = Complex32 {
                 re: audio_frame[i] * self.hamming_window[i],
                 im: 0.,
-            })
-            .collect::<Vec<_>>();
-        fft.process(&mut buffer);
+            };
+        }
+        self.fft
+            .process_with_scratch(&mut self.fft_buffer, &mut self.fft_scratch);
+        let buffer = &self.fft_buffer;
         (0..self.magnitude_spectrum_size)
             .map(|i| ((buffer[i].re * buffer[i].re) + (buffer[i].im * buffer[i].im)).sqrt())
             .collect()
@@ -135,17 +173,18 @@ impl MfccExtractor {
     fn calculate_mel_frequency_cepstrum(&self, magnitude_spectrum: &[f32]) -> Vec<f32> {
         (0..self.num_coefficients)
             .map(|i| {
-                magnitude_spectrum
+                let (start, end) = self.filter_spans[i];
+                magnitude_spectrum[start..end]
                     .iter()
-                    .enumerate()
-                    .map(|(j, ms)| ms * ms * self.filter_bank[i][j])
+                    .zip(&self.filter_bank[i][start..end])
+                    .map(|(ms, w)| ms * ms * w)
                     .sum()
             })
             .collect()
     }
     fn discrete_cosine_transform(&self, mut input_signal: Vec<f32>) -> Vec<f32> {
         let dct_signal: Vec<f32> = input_signal.to_vec();
-        let pi_over_n = PI / input_signal.len() as f32;
+        let n = dct_signal.len();
         input_signal
             .iter_mut()
             .enumerate()
@@ -153,10 +192,8 @@ impl MfccExtractor {
                 *input_sample = 2.
                     * dct_signal
                         .iter()
-                        .enumerate()
-                        .map(|(n, dct_sample)| {
-                            dct_sample * (pi_over_n * (n as f32 + 0.5) * k as f32).cos()
-                        })
+                        .zip(&self.dct_table[k * n..(k + 1) * n])
+                        .map(|(dct_sample, c)| dct_sample * c)
                         .sum::<f32>();
             });
         input_signal
