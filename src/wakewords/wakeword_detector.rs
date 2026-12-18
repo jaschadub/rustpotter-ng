@@ -3,6 +3,7 @@ use crate::{RustpotterDetection, ScoreMode};
 pub(crate) trait WakewordDetector: Send {
     fn get_mfcc_frame_size(&self) -> usize;
     fn get_mfcc_size(&self) -> u16;
+    fn get_features(&self) -> u8;
     fn run_detection(
         &self,
         mfcc_frame: &[Vec<f32>],

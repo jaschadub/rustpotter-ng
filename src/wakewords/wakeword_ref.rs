@@ -17,6 +17,11 @@ pub struct WakewordRef {
     pub avg_threshold: Option<f32>,
     pub rms_level: f32,
     pub mfcc_size: u16,
+    /// rustpotter-ng: the feature set the recordings were turned into (see
+    /// [`crate::FEATURES_CURRENT`]). Files from before rustpotter-ng 3.2
+    /// have none and read as [`crate::FEATURES_CLASSIC`].
+    #[serde(default)]
+    pub features: u8,
 }
 impl WakewordLoad for WakewordRef {}
 impl WakewordSave for WakewordRef {}
@@ -39,6 +44,10 @@ impl WakewordFile for WakewordRef {
     fn get_mfcc_size(&self) -> u16 {
         self.mfcc_size
     }
+
+    fn get_features(&self) -> u8 {
+        self.features
+    }
 }
 impl WakewordRef {
     pub(crate) fn new(
@@ -48,6 +57,7 @@ impl WakewordRef {
         avg_features: Option<Vec<Vec<f32>>>,
         rms_level: f32,
         samples_features: HashMap<String, Vec<Vec<f32>>>,
+        features: u8,
     ) -> Result<WakewordRef, String> {
         if samples_features.is_empty() {
             return Err("Can not create an empty wakeword".to_string());
@@ -61,6 +71,13 @@ impl WakewordRef {
             samples_features,
             rms_level,
             mfcc_size,
+            features,
         })
+    }
+    /// rustpotter-ng: whether this reference uses the feature set this
+    /// version of the crate builds. An older one still works, but a
+    /// reference rebuilt from the same recordings matches better.
+    pub fn has_current_features(&self) -> bool {
+        self.features == crate::FEATURES_CURRENT
     }
 }

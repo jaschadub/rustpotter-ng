@@ -1,6 +1,6 @@
 # rustpotter 3.0.2 vs rustpotter-ng
 
-Measured 2026-12-13 on a 4 vCPU cloud Linux machine. All audio is synthetic (see "The audio" below), so these numbers show direction, not what you will get with your own voice and microphone.
+Sections 1 and 2 measured 2026-12-13 (section 1 rerun 2026-12-18), section 3 on 2026-12-18, on a 4 vCPU cloud Linux machine. All audio is synthetic (see "The audio" below), so these numbers show direction, not what you will get with your own voice and microphone.
 
 There are two comparisons:
 
@@ -11,16 +11,16 @@ There are two comparisons:
 
 | | rustpotter 3.0.2 | rustpotter-ng |
 |---|---|---|
-| Detections | 38 | 38 |
-| Time per second of audio | 13.63 ms | 8.50 ms |
-| Share of one CPU core | 1.36% | 0.85% |
+| Detections | 45 | 45 |
+| Time per second of audio | 13.40 ms | 2.99 ms |
+| Share of one CPU core | 1.34% | 0.30% |
 
-Same detections at the same frames, with scores identical to the last digit. 32.7 minutes of audio (51 files), wake word built from 3 takes, threshold 0.5, the rest default (score mode Max, no filters, no rustpotter VAD). The gain is the lighter time warping and not copying the live window; the voice gate is not used here, because it needs a voice detector from the caller.
+Same detections at the same frames, with scores identical to the last digit. 32.7 minutes of audio (51 files), wake word built from 3 takes, threshold 0.5, the rest default (score mode Max, no filters, no rustpotter VAD). rustpotter-ng builds the wake word with the classic feature set here, so both engines compute the same thing. The gain is planning the FFT once, the lighter time warping, working out each feature row's length once, and stopping early on recordings that can no longer beat the threshold; the voice gate is not used here, because it needs a voice detector from the caller. (Rerun 2026-12-18 with rustpotter-ng 3.2 on a freshly made set; 3.1.0 measured 8.50 ms on the first set.)
 
 Run it yourself:
 
 ```sh
-cargo run --release --manifest-path compare/Cargo.toml -- path/to/set [threshold]
+cargo run --release --manifest-path compare/Cargo.toml --bin rustpotter-compare -- path/to/set [threshold]
 ```
 
 `path/to/set/wake/` holds the takes (the first three by name are used); every `.wav` in its other folders is played through both detectors. Files must be 16 kHz mono. The tool exits with an error if the two engines ever disagree.
@@ -48,6 +48,27 @@ What the columns mean:
 - "Woke when called" counts a wake within the recording. "First word kept" counts requests whose first word ended up in the recognized text.
 
 What it shows: the check removes every false wake in this set (the detector's 4 false wakes in the half hour were TV-style lines, which Whisper heard as things like "Hey, know what?"). With the small `base.en` model, Whisper mishears the synthetic "hey Nova" as "hangover" often enough to cost wakes; `small.en-q5_1` fixes that at about a second per check, which still fits inside the 2.5 s AlwaysBot waits before waking anyway. The voice gate cuts detector CPU in a quiet room by about 85%.
+
+## 3. The current feature set (rustpotter-ng 3.2)
+
+New references use 40 mel filters instead of one per coefficient, a cepstral lifter (length 22), and pre-emphasis that carries over between 10 ms chunks instead of restarting. Measured 2026-12-18 on the same synthetic set, 5 takes, 30 minutes of audio without the wake word (people talking, TV, quiet room), threshold swept from 0.35 to 0.70 in steps of 0.01:
+
+| Feature set | Wake words found, no false wakes | At most 1 | At most 3 |
+|---|---|---|---|
+| classic (rustpotter 3.x) | 33 of 42 (threshold 0.54) | 33 of 42 | 37 of 42 |
+| current | 41 of 42 (threshold 0.47) | 41 of 42 | 42 of 42 |
+
+Each change on its own, at no false wakes: pre-emphasis fix 39 of 42; 40 filters and lifter 35 of 42; a wider time-warp band (20 frames) 35 of 42 but a worse margin on real speech, so it is not used. CPU is unchanged (2.6 against 2.7 ms per second of audio while comparing).
+
+On real speech (the six `oye_casa_real` takes in `tests/resources`, each one left out in turn and scored against a reference built from the other five, compared with the near miss `ok_casa.wav`, the alexa clips and `real_sample.wav`), the gap between the wake word and the best other sound went from 0.093 on average and 0.060 at worst to 0.108 and 0.094. A test (`the_current_features_separate_the_real_takes_from_a_near_miss`) checks the worst case stays better.
+
+Run it yourself:
+
+```sh
+cargo run --release --manifest-path compare/Cargo.toml --bin accuracy -- path/to/set [takes]
+```
+
+`path/to/set/positives/` holds one wake word per file; every other folder except `wake/` holds audio without it.
 
 ## The audio
 

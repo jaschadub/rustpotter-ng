@@ -332,9 +332,22 @@ impl Rustpotter {
     }
 
     fn add_wakeword<T: WakewordFile>(&mut self, name: &str, wakeword: T) -> Result<(), String> {
+        if wakeword.get_features() > crate::FEATURES_CURRENT {
+            return Err(format!(
+                "This wakeword uses feature set {}, newer than this version of rustpotter-ng supports",
+                wakeword.get_features()
+            ));
+        }
         if self.wakewords.is_empty() {
             self.reset();
             self.mfcc_extractor.set_out_size(wakeword.get_mfcc_size());
+            self.mfcc_extractor.set_features(wakeword.get_features());
+        } else if self.wakewords.values().next().unwrap().get_features() != wakeword.get_features()
+        {
+            return Err(
+                "Usage of wakewords with different feature sets is not supported, ignoring wakeword"
+                    .to_string(),
+            );
         } else if !self
             .wakewords
             .values()

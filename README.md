@@ -6,14 +6,15 @@
     <img src="./logo.png?raw=true" width="400px"</img>
 </div>
 
-rustpotter-ng is a maintained continuation of [rustpotter](https://github.com/GiviMAD/rustpotter) by Miguel Álvarez Díez, whose last release was 3.0.2 in 2023. It keeps rustpotter's reference wake words (MFCC features compared with dynamic time warping) and its file format, and adds what a desktop assistant needs around them. It is used by [AlwaysBot](https://github.com/jaschadub/AlwaysBot).
+rustpotter-ng is a maintained continuation of [rustpotter](https://github.com/GiviMAD/rustpotter) by Miguel Álvarez Díez, whose last release was 3.0.2 in 2023. It keeps rustpotter's reference wake words (MFCC features compared with dynamic time warping) and reads its files, and adds what a desktop assistant needs around them. It is used by [AlwaysBot](https://github.com/jaschadub/AlwaysBot).
 
 The crate is `rustpotter-ng` and the library is `rustpotter_ng`.
 
 ## What changed from rustpotter 3.0.2
 
 - **Reference wake words only.** The neural network models and the candle dependency are gone. That drops the old candle, zip and memmap2 versions with their security advisories, and makes builds much faster.
-- **Lighter matcher, same answers.** The time warping keeps two rows instead of a full matrix, the live window is no longer copied for every recording, and normalized windows are shared between recordings of the same length. On the same audio it finds the same detections at the same frames with the same scores, using about 40% less CPU (see [COMPARISON.md](COMPARISON.md)).
+- **Better features for new wake words.** References built by rustpotter-ng 3.2 use 40 mel filters (rustpotter used one per coefficient, 17 by default), a cepstral lifter, and pre-emphasis that no longer restarts every 10 ms. On the synthetic test set this finds 41 of 42 wake words with no false wakes, against 33 of 42 before, at no extra CPU. Each reference file records its feature set (`WakewordRef::features`): files from rustpotter or older rustpotter-ng read as `FEATURES_CLASSIC` and work as before, and `has_current_features()` tells you when rebuilding one from its recordings would help. One detector runs one feature set at a time.
+- **Lighter matcher, same answers.** The FFT is planned once, the time warping keeps two rows instead of a full matrix, each feature row's length is worked out once instead of in every cell, and a recording that can no longer beat the threshold stops early. With the classic features it finds the same detections at the same frames with the same scores as rustpotter 3.0.2, using about 78% less CPU (see [COMPARISON.md](COMPARISON.md)).
 - **Voice gate.** `Rustpotter::set_voice_gate(Some(open))` lets the caller's own voice detector decide when audio is compared at all. In a quiet room nothing is compared. Keep the gate open for a moment after speech ends, so the end of the wake word is still seen.
 - **Threshold from the recordings.** `calibrate(recordings, room, mfcc_size)` builds the wake word from all but one recording and scores the one left out, for each recording, then compares those scores with the recordings played backwards and any room sound. It returns a threshold between the two, and says whether they were clearly apart. `best_score` and `build_reference` are there for your own checks.
 - **Where the wake word ended.** Every detection carries `samples_after`: how much audio arrived after the end of the wake word before the detection was reported (the detector waits a moment to be sure). Keep that audio and the first words of the request are not lost. `Rustpotter::wakeword_samples()` gives the length of the longest recording, which is a good size for cutting the wake word out for a second check with speech recognition.
@@ -25,11 +26,18 @@ The crate is `rustpotter-ng` and the library is `rustpotter_ng`.
 
 | | rustpotter 3.0.2 | rustpotter-ng |
 |---|---|---|
-| Detections | 38 | 38 |
-| Time per second of audio | 13.63 ms | 8.50 ms |
-| Share of one CPU core | 1.36% | 0.85% |
+| Detections | 45 | 45 |
+| Time per second of audio | 13.40 ms | 2.99 ms |
+| Share of one CPU core | 1.34% | 0.30% |
 
-Same detections at the same frames, with identical scores.
+Same detections at the same frames, with identical scores (rustpotter-ng with the classic feature set, so both compute the same thing).
+
+**Accuracy of the new features.** Same takes and audio, threshold swept from 0.35 to 0.70:
+
+| Feature set | Wake words found, no false wakes | With at most 3 false wakes |
+|---|---|---|
+| classic (rustpotter 3.x) | 33 of 42 | 37 of 42 |
+| current (rustpotter-ng 3.2) | 41 of 42 | 42 of 42 |
 
 **In [AlwaysBot](https://github.com/jaschadub/AlwaysBot).** The wake word as AlwaysBot used rustpotter 3.0.2, against AlwaysBot with the voice gate, a calibrated threshold, a speech recognition check on each wake and the audio after the wake word kept (check with Whisper `small.en-q5_1`):
 
@@ -145,6 +153,10 @@ These filters are disabled by default, and their main purpose is to improve the 
 ## Changelog overview
 
 A minimal overview of the changes introduced on each major version.
+
+rustpotter-ng 3.2:
+
+- New references use a better feature set (40 mel filters, lifter, continuous pre-emphasis); old files still load and work as before. About 3x faster matching with identical results. An accuracy tool in `compare/`.
 
 rustpotter-ng 3.1:
 

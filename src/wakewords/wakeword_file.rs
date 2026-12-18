@@ -50,4 +50,6 @@ pub(crate) trait WakewordFile {
     ) -> Box<dyn WakewordDetector>;
 
     fn get_mfcc_size(&self) -> u16;
+
+    fn get_features(&self) -> u8;
 }

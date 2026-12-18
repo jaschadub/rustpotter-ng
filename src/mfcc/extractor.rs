@@ -24,7 +24,19 @@ pub struct MfccExtractor {
     fft: Arc<dyn Fft<f32>>,
     fft_buffer: Vec<Complex32>,
     fft_scratch: Vec<Complex32>,
+    /// rustpotter-ng: which feature set to compute (see
+    /// [`crate::FEATURES_CURRENT`]).
+    features: u8,
+    /// rustpotter-ng: the last sample of the previous chunk, for
+    /// pre-emphasis (feature set 1 on).
+    last_sample: f32,
 }
+
+/// rustpotter-ng feature set 1: mel filters in the filter bank, whatever
+/// the number of coefficients kept.
+const MEL_FILTERS: usize = 40;
+/// rustpotter-ng feature set 1: cepstral lifter length.
+const LIFTER: f32 = 22.;
 
 impl MfccExtractor {
     pub fn new(
@@ -34,8 +46,6 @@ impl MfccExtractor {
         num_coefficients: u16,
         pre_emphasis_coefficient: f32,
     ) -> MfccExtractor {
-        let min_frequency = 0;
-        let max_frequency = sample_rate / 2;
         let magnitude_spectrum_size = samples_per_frame / 2;
         let fft = FftPlanner::new().plan_fft_forward(samples_per_frame);
         let fft_scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
@@ -46,13 +56,7 @@ impl MfccExtractor {
             pre_emphasis_coefficient,
             num_coefficients: num_coefficients as usize,
             magnitude_spectrum_size,
-            filter_bank: Self::new_mel_filter_bank(
-                sample_rate,
-                magnitude_spectrum_size,
-                num_coefficients as usize,
-                min_frequency,
-                max_frequency,
-            ),
+            filter_bank: Vec::new(),
             filter_spans: Vec::new(),
             dct_table: Vec::new(),
             hamming_window: Self::new_hamming_window(samples_per_frame),
@@ -60,11 +64,34 @@ impl MfccExtractor {
             fft,
             fft_buffer: vec![Complex32::default(); samples_per_frame],
             fft_scratch,
+            features: crate::FEATURES_CLASSIC,
+            last_sample: 0.,
         };
         extractor.update_tables();
         extractor
     }
+    /// rustpotter-ng: computes feature set `features` from now on. Set 0 is
+    /// rustpotter 3.x's (one mel filter per coefficient, pre-emphasis
+    /// restarting every 10 ms); set 1 uses 40 mel filters, a cepstral
+    /// lifter and continuous pre-emphasis.
+    pub fn set_features(&mut self, features: u8) {
+        self.features = features;
+        self.update_tables();
+        self.reset();
+    }
     fn update_tables(&mut self) {
+        let filters = if self.features >= 1 {
+            MEL_FILTERS
+        } else {
+            self.num_coefficients
+        };
+        self.filter_bank = Self::new_mel_filter_bank(
+            self.sample_rate,
+            self.magnitude_spectrum_size,
+            filters,
+            0,
+            self.sample_rate / 2,
+        );
         self.filter_spans = self
             .filter_bank
             .iter()
@@ -74,23 +101,27 @@ impl MfccExtractor {
                 (start, end)
             })
             .collect();
-        let n = self.num_coefficients;
+        // One row per coefficient kept, one column per filter. With set 1
+        // the lifter weight is folded into the row.
+        let n = filters;
         let pi_over_n = PI / n as f32;
-        self.dct_table = (0..n)
-            .flat_map(|k| (0..n).map(move |i| (pi_over_n * (i as f32 + 0.5) * k as f32).cos()))
+        let lifter = if self.features >= 1 { LIFTER } else { 0. };
+        self.dct_table = (0..self.num_coefficients)
+            .flat_map(|k| {
+                let weight = if lifter > 0. {
+                    1. + lifter / 2. * (PI * k as f32 / lifter).sin()
+                } else {
+                    1.
+                };
+                (0..n).map(move |i| {
+                    let c = (pi_over_n * (i as f32 + 0.5) * k as f32).cos();
+                    if lifter > 0. { weight * c } else { c }
+                })
+            })
             .collect();
     }
     pub fn set_out_size(&mut self, out_size: u16) {
         self.num_coefficients = (out_size + 1) as usize; // first coefficient is dropped
-        let min_frequency = 0;
-        let max_frequency = self.sample_rate / 2;
-        self.filter_bank = Self::new_mel_filter_bank(
-            self.sample_rate,
-            self.magnitude_spectrum_size,
-            self.num_coefficients,
-            min_frequency,
-            max_frequency,
-        );
         self.update_tables();
         self.reset();
     }
@@ -101,6 +132,7 @@ impl MfccExtractor {
             .collect()
     }
     pub fn reset(&mut self) {
+        self.last_sample = 0.;
         self.samples.clear();
     }
     fn process_audio_part(&mut self, audio_buffer: &[f32]) -> Option<Vec<f32>> {
@@ -121,16 +153,24 @@ impl MfccExtractor {
         mfcc_frame.drain(0..1);
         mfcc_frame
     }
-    fn pre_emphasis(&self, audio_buffer: &[f32]) -> Vec<f32> {
-        let mut tmp_sample = 0.;
-        audio_buffer
+    fn pre_emphasis(&mut self, audio_buffer: &[f32]) -> Vec<f32> {
+        // Set 0 restarted the filter on every 10 ms chunk, which put a
+        // spike on each chunk's first sample; set 1 carries it over.
+        let mut tmp_sample = if self.features >= 1 {
+            self.last_sample
+        } else {
+            0.
+        };
+        let out = audio_buffer
             .iter()
             .map(|current| {
                 let previous = tmp_sample;
                 tmp_sample = *current;
                 tmp_sample - self.pre_emphasis_coefficient * previous
             })
-            .collect()
+            .collect();
+        self.last_sample = tmp_sample;
+        out
     }
 
     //==================================================================
@@ -171,7 +211,7 @@ impl MfccExtractor {
         1127. * (1. + (frequency as f32 / 700.0)).ln()
     }
     fn calculate_mel_frequency_cepstrum(&self, magnitude_spectrum: &[f32]) -> Vec<f32> {
-        (0..self.num_coefficients)
+        (0..self.filter_bank.len())
             .map(|i| {
                 let (start, end) = self.filter_spans[i];
                 magnitude_spectrum[start..end]
@@ -182,21 +222,17 @@ impl MfccExtractor {
             })
             .collect()
     }
-    fn discrete_cosine_transform(&self, mut input_signal: Vec<f32>) -> Vec<f32> {
-        let dct_signal: Vec<f32> = input_signal.to_vec();
-        let n = dct_signal.len();
-        input_signal
-            .iter_mut()
-            .enumerate()
-            .for_each(|(k, input_sample)| {
-                *input_sample = 2.
-                    * dct_signal
-                        .iter()
-                        .zip(&self.dct_table[k * n..(k + 1) * n])
-                        .map(|(dct_sample, c)| dct_sample * c)
-                        .sum::<f32>();
-            });
-        input_signal
+    fn discrete_cosine_transform(&self, input_signal: Vec<f32>) -> Vec<f32> {
+        let n = input_signal.len();
+        (0..self.num_coefficients)
+            .map(|k| {
+                2. * input_signal
+                    .iter()
+                    .zip(&self.dct_table[k * n..(k + 1) * n])
+                    .map(|(dct_sample, c)| dct_sample * c)
+                    .sum::<f32>()
+            })
+            .collect()
     }
     fn new_mel_filter_bank(
         sample_rate: usize,

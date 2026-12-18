@@ -1,7 +1,7 @@
 //! Tests for what rustpotter-ng adds: the voice gate and calibration.
 use rustpotter_ng::{
-    Rustpotter, RustpotterConfig, SampleFormat, WakewordRef, WakewordRefBuildFromFiles, best_score,
-    build_reference, calibrate,
+    FEATURES_CLASSIC, FEATURES_CURRENT, Rustpotter, RustpotterConfig, SampleFormat, WakewordLoad,
+    WakewordRef, WakewordRefBuildFromFiles, WakewordSave, best_score, build_reference, calibrate,
 };
 
 fn resource(name: &str) -> String {
@@ -157,4 +157,113 @@ fn a_detection_says_how_much_audio_came_after_the_word() {
         }
     }
     panic!("not detected");
+}
+
+#[test]
+fn reference_files_from_before_feature_sets_read_as_classic_and_still_detect() {
+    let old = WakewordRef::load_from_file(&resource("oye_casa_g.rpw")).unwrap();
+    assert_eq!(old.features, FEATURES_CLASSIC);
+    assert!(!old.has_current_features());
+    let mut detector = detector();
+    assert_eq!(count(&mut detector, &two_words(), |_| None), 2);
+}
+
+#[test]
+fn new_references_use_the_current_features_and_keep_them_when_saved() {
+    let takes: Vec<Vec<f32>> = (1..=5)
+        .map(|i| load(&format!("oye_casa_g_{i}.wav")))
+        .collect();
+    let reference = build_reference("w", &takes, 16).unwrap();
+    assert_eq!(reference.features, FEATURES_CURRENT);
+    let bytes = reference.save_to_buffer().unwrap();
+    let again = WakewordRef::load_from_buffer(&bytes).unwrap();
+    assert!(again.has_current_features());
+    assert!(best_score(&again, &takes[1]).unwrap() > 0.5);
+}
+
+#[test]
+fn feature_sets_are_not_mixed_in_one_detector() {
+    let takes: Vec<Vec<f32>> = (1..=5)
+        .map(|i| load(&format!("oye_casa_g_{i}.wav")))
+        .collect();
+    let mut detector = detector();
+    let current = build_reference("w2", &takes, 16).unwrap();
+    assert!(detector.add_wakeword_ref("w2", current).is_err());
+    let mut newer = build_reference("w3", &takes, 16).unwrap();
+    newer.features = FEATURES_CURRENT + 1;
+    assert!(
+        Rustpotter::new(&RustpotterConfig::default())
+            .unwrap()
+            .add_wakeword_ref("w3", newer)
+            .is_err()
+    );
+}
+
+#[test]
+fn the_current_features_separate_the_real_takes_from_a_near_miss() {
+    // Leave one take out, build from the rest, and compare the held-out
+    // take with "ok casa", a near miss, under both feature sets.
+    let takes: Vec<Vec<f32>> = (1..=6)
+        .map(|i| load(&format!("oye_casa_real_{i}.wav")))
+        .collect();
+    let near_miss = load("ok_casa.wav");
+    let worst_margin = |features: u8| {
+        (0..takes.len())
+            .map(|out| {
+                let rest: Vec<Vec<f32>> = takes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != out)
+                    .map(|(_, t)| t.clone())
+                    .collect();
+                let mut reference = build_reference("w", &rest, 16).unwrap();
+                if features == FEATURES_CLASSIC {
+                    reference = classic(&rest);
+                }
+                best_score(&reference, &takes[out]).unwrap()
+                    - best_score(&reference, &near_miss).unwrap()
+            })
+            .fold(f32::MAX, f32::min)
+    };
+    let (classic_margin, current_margin) = (
+        worst_margin(FEATURES_CLASSIC),
+        worst_margin(FEATURES_CURRENT),
+    );
+    assert!(
+        current_margin > classic_margin,
+        "classic {classic_margin}, current {current_margin}"
+    );
+}
+
+/// A reference built with rustpotter 3.x's features.
+fn classic(takes: &[Vec<f32>]) -> WakewordRef {
+    use rustpotter_ng::WakewordRefBuildFromBuffers;
+    let samples = takes
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            let spec = hound::WavSpec {
+                channels: 1,
+                sample_rate: 16000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut writer = hound::WavWriter::new(&mut bytes, spec).unwrap();
+            for s in t {
+                writer.write_sample(*s).unwrap();
+            }
+            writer.finalize().unwrap();
+            (format!("{i}.wav"), bytes.into_inner())
+        })
+        .collect();
+    WakewordRef::new_from_sample_buffers_with_features(
+        "w".into(),
+        None,
+        None,
+        samples,
+        16,
+        FEATURES_CLASSIC,
+    )
+    .unwrap()
 }

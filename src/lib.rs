@@ -18,6 +18,7 @@ pub use config::{
 };
 #[cfg(feature = "audio")]
 pub use constants::{DETECTOR_INTERNAL_SAMPLE_RATE, MFCCS_EXTRACTOR_FRAME_LENGTH_MS};
+pub use constants::{FEATURES_CLASSIC, FEATURES_CURRENT};
 pub use detector::{Rustpotter, RustpotterDetection};
 pub use wakewords::{
     WakewordLoad, WakewordRef, WakewordRefBuildFromBuffers, WakewordRefBuildFromFiles, WakewordSave,

@@ -53,27 +53,6 @@ impl<T: Copy> Dtw<T> {
         self.state_similarity = Option::Some(similarity);
         similarity
     }
-    /// The banded DTW cost used to score live audio against a recording.
-    ///
-    /// rustpotter-ng: keeps only two rows of the cost matrix instead of
-    /// allocating the whole matrix and then copying it into a second one,
-    /// which was most of the detector's work. Returns exactly the value the
-    /// original returned (the cost at row `m - 1`, column `n`, which is an
-    /// upstream quirk kept so scores and thresholds do not change).
-    #[cfg(test)]
-    pub fn compute_optimal_path_with_window(
-        &mut self,
-        first_sequence: &[T],
-        second_sequence: &[T],
-        w: u16,
-    ) -> f32 {
-        self.state_m = first_sequence.len();
-        self.state_n = second_sequence.len();
-        self.distance_cost_matrix = None;
-        let similarity = banded_cost(first_sequence, second_sequence, w, self.distance_fn);
-        self.state_similarity = Some(similarity);
-        similarity
-    }
     pub fn retrieve_optimal_path(&self) -> Option<Vec<[usize; 2]>> {
         self.distance_cost_matrix.as_ref()?;
         let distance_cost_matrix = self.distance_cost_matrix.as_ref().unwrap();
@@ -117,7 +96,8 @@ impl<T: Copy> Dtw<T> {
         }
     }
 }
-/// See [`Dtw::compute_optimal_path_with_window`].
+/// The original banded DTW cost, kept to test [`banded_cosine_cost`]
+/// against.
 #[cfg(test)]
 fn banded_cost<T: Copy>(a: &[T], b: &[T], w: u16, distance: fn(T, T) -> f32) -> f32 {
     let (m, n) = (a.len(), b.len());
